@@ -1,0 +1,1899 @@
+--==================================================
+-- STANDALONE AUTO ALCHEMY
+--
+-- Includes:
+--   • Rayfield Alchemy tab
+--   • AlchemyController
+--   • Recipe dropdown
+--   • Auto Perfect Alchemy ON/OFF
+--   • Open Alchemy ON/OFF
+--   • Crush
+--   • Fill Mold (inverted controls)
+--   • Condense
+--   • Furnace
+--   • Water Bath
+--   • Manual Primary / Secondary
+--   • Action interval
+--   • Debug Fill Mold
+--   • Real worker/token lifecycle
+--
+-- ON  -> one worker + new token
+-- OFF -> invalidate token immediately
+--==================================================
+
+
+--==================================================
+-- SERVICES
+--==================================================
+
+local Players =
+    game:GetService("Players")
+
+local ReplicatedStorage =
+    game:GetService("ReplicatedStorage")
+
+local UserInputService =
+    game:GetService("UserInputService")
+
+
+local player =
+    Players.LocalPlayer
+
+
+--==================================================
+-- RAYFIELD
+--==================================================
+
+local Rayfield =
+    loadstring(
+        game:HttpGet(
+            "https://sirius.menu/rayfield"
+        )
+    )()
+
+
+local Window =
+    Rayfield:CreateWindow({
+
+        Name = "Cultivation Tester",
+
+        LoadingTitle = "Cultivation Tester",
+
+        LoadingSubtitle = "Standalone Auto Alchemy",
+
+        ConfigurationSaving = {
+            Enabled = false
+        },
+
+        Discord = {
+            Enabled = false
+        },
+
+        KeySystem = false
+    })
+
+
+local AlchemyTab =
+    Window:CreateTab(
+        "Alchemy",
+        4483362458
+    )
+
+
+--==================================================
+-- STATE
+--==================================================
+
+local AlchemyState = {
+
+    Enabled = false,
+
+    Running = false,
+
+    Token = 0
+}
+
+
+local SelectedPill = nil
+
+local AlchemyDelay = 0.05
+
+
+--==================================================
+-- TOKEN LIFECYCLE
+--==================================================
+
+local function NewToken()
+
+    AlchemyState.Token =
+        AlchemyState.Token + 1
+
+    return AlchemyState.Token
+end
+
+
+local function IsValid(token)
+
+    return
+        AlchemyState.Enabled
+        and AlchemyState.Token == token
+end
+
+
+local function StopAlchemy()
+
+    -- Disable immediately.
+    AlchemyState.Enabled =
+        false
+
+    -- Invalidate every currently running worker.
+    AlchemyState.Token =
+        AlchemyState.Token + 1
+
+    -- The worker will also see the invalid token
+    -- on its next check.
+    AlchemyState.Running =
+        false
+end
+
+
+--==================================================
+-- KNIT
+--==================================================
+
+local Knit = nil
+
+
+local function LoadKnit()
+
+    if Knit then
+        return true
+    end
+
+
+    local success =
+        pcall(function()
+
+            local knitFolder =
+                ReplicatedStorage:FindFirstChild(
+                    "Knit"
+                )
+
+            if not knitFolder then
+                return
+            end
+
+
+            local knitModule =
+                knitFolder:FindFirstChild(
+                    "Knit"
+                )
+
+            if not knitModule then
+                return
+            end
+
+
+            Knit =
+                require(
+                    knitModule
+                )
+
+        end)
+
+
+    return success
+        and Knit ~= nil
+end
+
+
+LoadKnit()
+
+
+--==================================================
+-- ALCHEMY CONTROLLER
+--==================================================
+
+local function getAlchemyController()
+
+    if not LoadKnit() then
+        return nil
+    end
+
+
+    local success,
+        controller =
+        pcall(function()
+
+            return Knit.GetController(
+                "AlchemyController"
+            )
+
+        end)
+
+
+    if success then
+        return controller
+    end
+
+
+    return nil
+end
+
+
+--==================================================
+-- PLAYER GUI
+--==================================================
+
+local function getPlayerGui()
+
+    return player:FindFirstChild(
+        "PlayerGui"
+    )
+end
+
+
+--==================================================
+-- ALCHEMY UI
+--
+-- StarterGui > AlchemyUI
+-- becomes PlayerGui > AlchemyUI
+-- at runtime.
+--==================================================
+
+local function getAlchemyUI()
+
+    local gui =
+        getPlayerGui()
+
+    if not gui then
+        return nil
+    end
+
+
+    return gui:FindFirstChild(
+        "AlchemyUI",
+        true
+    )
+end
+
+
+local function getAlchemyOverlay()
+
+    local ui =
+        getAlchemyUI()
+
+    if not ui then
+        return nil
+    end
+
+
+    return ui:FindFirstChild(
+        "MinigameOverlay",
+        true
+    )
+end
+
+
+local function getAlchemyPanel()
+
+    local overlay =
+        getAlchemyOverlay()
+
+    if not overlay then
+        return nil
+    end
+
+
+    return overlay:FindFirstChild(
+        "Panel",
+        true
+    )
+end
+
+
+--==================================================
+-- OPEN / CLOSE ALCHEMY UI
+--==================================================
+
+local function SetAlchemyUIVisible(
+    visible
+)
+
+    local ui =
+        getAlchemyUI()
+
+    if not ui then
+        return false
+    end
+
+
+    if ui:IsA("ScreenGui") then
+
+        ui.Enabled =
+            visible
+
+        return true
+    end
+
+
+    local changed =
+        false
+
+
+    for _, object in ipairs(
+        ui:GetDescendants()
+    ) do
+
+        if object:IsA("GuiObject") then
+
+            object.Visible =
+                visible
+
+            changed =
+                true
+        end
+    end
+
+
+    return changed
+end
+
+
+--==================================================
+-- FIND DESCENDANT
+--==================================================
+
+local function findDescendantByNames(
+    root,
+    names
+)
+
+    if not root then
+        return nil
+    end
+
+
+    local wanted = {}
+
+
+    for _, name in ipairs(
+        names
+    ) do
+
+        wanted[
+            string.lower(name)
+        ] = true
+
+    end
+
+
+    for _, object in ipairs(
+        root:GetDescendants()
+    ) do
+
+        if wanted[
+            string.lower(
+                object.Name
+            )
+        ] then
+
+            return object
+        end
+    end
+
+
+    return nil
+end
+
+
+--==================================================
+-- STAGE TEXT
+--==================================================
+
+local function getStageText()
+
+    local panel =
+        getAlchemyPanel()
+
+    if not panel then
+        return ""
+    end
+
+
+    local label =
+        findDescendantByNames(
+
+            panel,
+
+            {
+                "StageLabel",
+                "Stage",
+                "Title",
+                "Instruction",
+                "Prompt"
+            }
+        )
+
+
+    if label
+        and label:IsA(
+            "TextLabel"
+        )
+    then
+
+        return string.lower(
+            label.Text
+        )
+    end
+
+
+    return ""
+end
+
+
+--==================================================
+-- GAUGE
+--==================================================
+
+local function getGauge()
+
+    local panel =
+        getAlchemyPanel()
+
+    if not panel then
+        return nil
+    end
+
+
+    local marker =
+        findDescendantByNames(
+
+            panel,
+
+            {
+                "Marker",
+                "Yellow",
+                "YellowMarker",
+                "Indicator",
+                "Cursor",
+                "Slider",
+                "Position"
+            }
+        )
+
+
+    local target =
+        findDescendantByNames(
+
+            panel,
+
+            {
+                "Target",
+                "Green",
+                "GreenZone",
+                "TargetArea",
+                "SafeZone",
+                "Zone"
+            }
+        )
+
+
+    if not marker
+        or not target
+    then
+        return nil
+    end
+
+
+    local markerPosition =
+        marker.Position.X.Scale
+
+
+    local targetLeft =
+        target.Position.X.Scale
+
+
+    local targetRight =
+        targetLeft
+        + target.Size.X.Scale
+
+
+    return
+        markerPosition,
+        targetLeft,
+        targetRight
+end
+
+
+--==================================================
+-- PRIMARY
+--==================================================
+
+local function primary()
+
+    local controller =
+        getAlchemyController()
+
+    if not controller then
+        return false
+    end
+
+
+    local success =
+        pcall(function()
+
+            controller:
+                TriggerPrimary()
+
+        end)
+
+
+    return success
+end
+
+
+--==================================================
+-- SECONDARY
+--==================================================
+
+local function secondary()
+
+    local controller =
+        getAlchemyController()
+
+    if not controller then
+        return false
+    end
+
+
+    local success =
+        pcall(function()
+
+            controller:
+                TriggerSecondary()
+
+        end)
+
+
+    return success
+end
+
+
+--==================================================
+-- CRAFTING
+--==================================================
+
+local function isCrafting()
+
+    local controller =
+        getAlchemyController()
+
+    if not controller then
+        return false
+    end
+
+
+    return controller.Crafting == true
+end
+
+
+--==================================================
+-- WAIT FOR CRAFTING
+--==================================================
+
+local function waitForCrafting(
+    timeout,
+    token
+)
+
+    local started =
+        os.clock()
+
+
+    while
+        os.clock()
+        - started
+        < timeout
+    do
+
+        if not IsValid(token) then
+            return false
+        end
+
+
+        if isCrafting() then
+            return true
+        end
+
+
+        task.wait(
+            0.05
+        )
+    end
+
+
+    return false
+end
+
+
+--==================================================
+-- RECIPES
+--==================================================
+
+local function getAlchemyRecipes()
+
+    local controller =
+        getAlchemyController()
+
+    if not controller then
+        return {}
+    end
+
+
+    local names = {}
+
+
+    if type(
+        controller.RecipeList
+    ) == "table"
+    then
+
+        for _, recipe in ipairs(
+            controller.RecipeList
+        ) do
+
+            if type(recipe)
+                == "table"
+            then
+
+                local name =
+                    recipe.DisplayName
+                    or recipe.RecipeName
+                    or recipe.ItemName
+
+
+                if name then
+
+                    table.insert(
+                        names,
+                        tostring(name)
+                    )
+                end
+            end
+        end
+    end
+
+
+    table.sort(names)
+
+    return names
+end
+
+
+--==================================================
+-- SELECT RECIPE
+--==================================================
+
+local function selectAlchemyRecipe(
+    name
+)
+
+    local controller =
+        getAlchemyController()
+
+    if not controller then
+        return false
+    end
+
+
+    if type(
+        controller.RecipeList
+    ) ~= "table"
+    then
+        return false
+    end
+
+
+    for index, recipe in ipairs(
+        controller.RecipeList
+    ) do
+
+        if type(recipe)
+            == "table"
+        then
+
+            local display =
+                recipe.DisplayName
+                or recipe.RecipeName
+                or recipe.ItemName
+
+
+            if tostring(display)
+                == tostring(name)
+            then
+
+                controller.CurrentIndex =
+                    index
+
+
+                pcall(function()
+
+                    controller:
+                        UpdateRecipeDisplay()
+
+                end)
+
+
+                return true
+            end
+        end
+    end
+
+
+    return false
+end
+
+
+--==================================================
+-- CRUSH
+--==================================================
+
+local function autoCrush(token)
+
+    local started =
+        os.clock()
+
+
+    while
+        IsValid(token)
+        and isCrafting()
+        and os.clock()
+            - started
+            < 15
+    do
+
+        local stage =
+            getStageText()
+
+
+        if stage ~= ""
+            and not string.find(
+                stage,
+                "crush",
+                1,
+                true
+            )
+        then
+            break
+        end
+
+
+        if not IsValid(token) then
+            break
+        end
+
+
+        primary()
+
+
+        task.wait(
+            AlchemyDelay
+        )
+    end
+end
+
+
+--==================================================
+-- FILL MOLD
+--
+-- INVERTED CONTROL
+--
+-- Marker LEFT  -> SECONDARY -> RIGHT
+-- Marker RIGHT -> PRIMARY   -> LEFT
+--==================================================
+
+local function autoFillMold(token)
+
+    local started =
+        os.clock()
+
+
+    local edgeMargin =
+        0.06
+
+
+    local centerDeadzone =
+        0.015
+
+
+    while
+        IsValid(token)
+        and isCrafting()
+        and os.clock()
+            - started
+            < 30
+    do
+
+        local stage =
+            getStageText()
+
+
+        local isFillStage =
+            string.find(
+                stage,
+                "fill",
+                1,
+                true
+            )
+            or
+            (
+                string.find(
+                    stage,
+                    "mold",
+                    1,
+                    true
+                )
+                and
+                not string.find(
+                    stage,
+                    "condense",
+                    1,
+                    true
+                )
+            )
+
+
+        if stage ~= ""
+            and not isFillStage
+        then
+            break
+        end
+
+
+        local marker,
+            left,
+            right =
+            getGauge()
+
+
+        if marker
+            and left
+            and right
+        then
+
+            local width =
+                right - left
+
+
+            if width > 0 then
+
+                local center =
+                    (
+                        left
+                        + right
+                    ) * 0.5
+
+
+                local safeLeft =
+                    left
+                    + width
+                    * edgeMargin
+
+
+                local safeRight =
+                    right
+                    - width
+                    * edgeMargin
+
+
+                local distance =
+                    marker - center
+
+
+                if marker < safeLeft then
+
+                    -- LEFT -> MOVE RIGHT
+                    secondary()
+
+
+                elseif marker > safeRight then
+
+                    -- RIGHT -> MOVE LEFT
+                    primary()
+
+
+                elseif math.abs(distance)
+                    > width
+                    * centerDeadzone
+                then
+
+                    if distance < 0 then
+
+                        secondary()
+
+                    else
+
+                        primary()
+
+                    end
+                end
+            end
+        end
+
+
+        task.wait(
+            AlchemyDelay
+        )
+    end
+end
+
+
+--==================================================
+-- CONDENSE
+--==================================================
+
+local function autoCondense(token)
+
+    local started =
+        os.clock()
+
+
+    while
+        IsValid(token)
+        and isCrafting()
+        and os.clock()
+            - started
+            < 20
+    do
+
+        local stage =
+            getStageText()
+
+
+        if stage ~= ""
+            and not string.find(
+                stage,
+                "condense",
+                1,
+                true
+            )
+        then
+            break
+        end
+
+
+        local marker,
+            left,
+            right =
+            getGauge()
+
+
+        if marker
+            and left
+            and right
+        then
+
+            local center =
+                (
+                    left
+                    + right
+                ) * 0.5
+
+
+            if marker < center then
+
+                primary()
+
+            else
+
+                secondary()
+
+            end
+        end
+
+
+        task.wait(
+            AlchemyDelay
+        )
+    end
+end
+
+
+--==================================================
+-- FURNACE
+--
+-- ORIGINAL DIRECTION
+--==================================================
+
+local function autoFurnace(token)
+
+    local started =
+        os.clock()
+
+
+    while
+        IsValid(token)
+        and isCrafting()
+        and os.clock()
+            - started
+            < 65
+    do
+
+        local stage =
+            getStageText()
+
+
+        if stage ~= ""
+            and not string.find(
+                stage,
+                "furnace",
+                1,
+                true
+            )
+        then
+            break
+        end
+
+
+        local marker,
+            left,
+            right =
+            getGauge()
+
+
+        if marker
+            and left
+            and right
+        then
+
+            if marker < left then
+
+                primary()
+
+            elseif marker > right then
+
+                secondary()
+
+            else
+
+                local center =
+                    (
+                        left
+                        + right
+                    ) * 0.5
+
+
+                if marker < center then
+
+                    primary()
+
+                else
+
+                    secondary()
+
+                end
+            end
+        end
+
+
+        task.wait(
+            AlchemyDelay
+        )
+    end
+end
+
+
+--==================================================
+-- WATER BATH
+--==================================================
+
+local function autoWaterBath(token)
+
+    local started =
+        os.clock()
+
+
+    local clicked =
+        false
+
+
+    while
+        IsValid(token)
+        and isCrafting()
+        and os.clock()
+            - started
+            < 15
+    do
+
+        local stage =
+            getStageText()
+
+
+        if stage ~= ""
+            and not string.find(
+                stage,
+                "water",
+                1,
+                true
+            )
+        then
+            break
+        end
+
+
+        if not clicked then
+
+            if not IsValid(token) then
+                break
+            end
+
+
+            primary()
+
+            clicked =
+                true
+        end
+
+
+        task.wait(
+            0.1
+        )
+    end
+end
+
+
+--==================================================
+-- MAIN WORKER
+--==================================================
+
+local function RunAlchemyAutomation(
+    token
+)
+
+    if AlchemyState.Running then
+        return
+    end
+
+
+    AlchemyState.Running =
+        true
+
+
+    while IsValid(token) do
+
+        local controller =
+            getAlchemyController()
+
+
+        if not controller then
+
+            task.wait(
+                0.5
+            )
+
+            continue
+        end
+
+
+        if not isCrafting() then
+
+            if SelectedPill then
+
+                if not IsValid(token) then
+                    break
+                end
+
+
+                selectAlchemyRecipe(
+                    SelectedPill
+                )
+
+
+                if not IsValid(token) then
+                    break
+                end
+
+
+                pcall(function()
+
+                    controller:
+                        StartSelectedRecipe()
+
+                end)
+
+
+                if not waitForCrafting(
+                    5,
+                    token
+                ) then
+
+                    if not IsValid(token) then
+                        break
+                    end
+
+                    task.wait(
+                        0.25
+                    )
+
+                    continue
+                end
+            else
+
+                task.wait(
+                    0.5
+                )
+
+                continue
+            end
+        end
+
+
+        if not IsValid(token) then
+            break
+        end
+
+
+        if isCrafting() then
+
+            autoCrush(
+                token
+            )
+
+
+            if not IsValid(token) then
+                break
+            end
+
+
+            autoFillMold(
+                token
+            )
+
+
+            if not IsValid(token) then
+                break
+            end
+
+
+            autoCondense(
+                token
+            )
+
+
+            if not IsValid(token) then
+                break
+            end
+
+
+            autoFurnace(
+                token
+            )
+
+
+            if not IsValid(token) then
+                break
+            end
+
+
+            autoWaterBath(
+                token
+            )
+
+
+            if not IsValid(token) then
+                break
+            end
+
+
+            task.wait(
+                0.5
+            )
+
+        else
+
+            task.wait(
+                0.5
+            )
+        end
+    end
+
+
+    -- Only the worker owning this token
+    -- is allowed to clear Running.
+    if AlchemyState.Token == token then
+
+        AlchemyState.Running =
+            false
+    end
+end
+
+
+--==================================================
+-- START
+--==================================================
+
+local function StartAlchemy()
+
+    if AlchemyState.Running then
+        return
+    end
+
+
+    AlchemyState.Enabled =
+        true
+
+
+    local token =
+        NewToken()
+
+
+    refreshAlchemyRecipes()
+
+
+    task.spawn(function()
+
+        RunAlchemyAutomation(
+            token
+        )
+
+    end)
+end
+
+
+--==================================================
+-- RECIPE DROPDOWN
+--==================================================
+
+local PillDropdown
+
+
+local function refreshAlchemyRecipes()
+
+    local names =
+        getAlchemyRecipes()
+
+
+    if #names == 0 then
+        return
+    end
+
+
+    if PillDropdown then
+
+        pcall(function()
+
+            PillDropdown:Refresh(
+                names,
+                true
+            )
+
+        end)
+    end
+
+
+    if not SelectedPill then
+
+        SelectedPill =
+            names[1]
+    end
+end
+
+
+PillDropdown =
+    AlchemyTab:CreateDropdown({
+
+        Name =
+            "Pill / Recipe",
+
+        Options =
+            getAlchemyRecipes(),
+
+        CurrentOption =
+            {},
+
+        MultipleOptions =
+            false,
+
+        Callback =
+            function(option)
+
+                if type(option)
+                    == "table"
+                then
+
+                    SelectedPill =
+                        option[1]
+
+                else
+
+                    SelectedPill =
+                        option
+                end
+
+
+                if SelectedPill then
+
+                    selectAlchemyRecipe(
+                        SelectedPill
+                    )
+                end
+            end
+    })
+
+
+--==================================================
+-- REFRESH RECIPES
+--==================================================
+
+AlchemyTab:CreateButton({
+
+    Name =
+        "Refresh Pill List",
+
+    Callback =
+        function()
+
+            refreshAlchemyRecipes()
+
+
+            Rayfield:Notify({
+
+                Title =
+                    "Alchemy",
+
+                Content =
+                    "Pill recipe list refreshed.",
+
+                Duration = 2
+
+            })
+        end
+})
+
+
+--==================================================
+-- AUTO PERFECT ALCHEMY TOGGLE
+--==================================================
+
+AlchemyTab:CreateToggle({
+
+    Name =
+        "Auto Perfect Alchemy",
+
+    CurrentValue =
+        false,
+
+    Flag =
+        "AutoPerfectAlchemy",
+
+    Callback =
+        function(value)
+
+            if value then
+
+                -- New ON cycle.
+                StartAlchemy()
+
+
+                Rayfield:Notify({
+
+                    Title =
+                        "Alchemy",
+
+                    Content =
+                        "Auto Perfect Alchemy enabled.",
+
+                    Duration = 2
+
+                })
+
+            else
+
+                -- Immediately invalidates
+                -- every old stage/worker.
+                StopAlchemy()
+
+
+                Rayfield:Notify({
+
+                    Title =
+                        "Alchemy",
+
+                    Content =
+                        "Auto Perfect Alchemy disabled.",
+
+                    Duration = 2
+
+                })
+            end
+        end
+})
+
+
+--==================================================
+-- ACTION INTERVAL
+--==================================================
+
+AlchemyTab:CreateSlider({
+
+    Name =
+        "Action Interval",
+
+    Range = {
+        0.045,
+        0.2
+    },
+
+    Increment =
+        0.005,
+
+    Suffix =
+        " sec",
+
+    CurrentValue =
+        0.05,
+
+    Callback =
+        function(value)
+
+            AlchemyDelay =
+                value
+        end
+})
+
+
+--==================================================
+-- OPEN ALCHEMY
+--
+-- StarterGui > AlchemyUI
+-- Runtime location:
+-- PlayerGui > AlchemyUI
+--==================================================
+
+AlchemyTab:CreateToggle({
+
+    Name =
+        "Open Alchemy",
+
+    CurrentValue =
+        false,
+
+    Flag =
+        "OpenAlchemy",
+
+    Callback =
+        function(value)
+
+            local success =
+                SetAlchemyUIVisible(
+                    value
+                )
+
+
+            if not success then
+
+                Rayfield:Notify({
+
+                    Title =
+                        "Alchemy",
+
+                    Content =
+                        "AlchemyUI was not found.",
+
+                    Duration = 2
+
+                })
+            end
+        end
+})
+
+
+--==================================================
+-- MANUAL PRIMARY
+--==================================================
+
+AlchemyTab:CreateButton({
+
+    Name =
+        "Primary Action",
+
+    Callback =
+        function()
+
+            primary()
+
+        end
+})
+
+
+--==================================================
+-- MANUAL SECONDARY
+--==================================================
+
+AlchemyTab:CreateButton({
+
+    Name =
+        "Secondary Action",
+
+    Callback =
+        function()
+
+            secondary()
+
+        end
+})
+
+
+--==================================================
+-- DEBUG FILL MOLD
+--==================================================
+
+AlchemyTab:CreateButton({
+
+    Name =
+        "Debug Fill Mold",
+
+    Callback =
+        function()
+
+            local panel =
+                getAlchemyPanel()
+
+
+            if not panel then
+
+                Rayfield:Notify({
+
+                    Title =
+                        "Alchemy Debug",
+
+                    Content =
+                        "Alchemy panel not found.",
+
+                    Duration = 2
+
+                })
+
+                return
+            end
+
+
+            print(
+                "========== ALCHEMY DEBUG =========="
+            )
+
+
+            print(
+                "Panel:",
+                panel:GetFullName()
+            )
+
+
+            print(
+                "Stage:",
+                getStageText()
+            )
+
+
+            local marker,
+                left,
+                right =
+                getGauge()
+
+
+            print(
+                "Marker:",
+                marker
+            )
+
+
+            print(
+                "Target Left:",
+                left
+            )
+
+
+            print(
+                "Target Right:",
+                right
+            )
+
+
+            for _, object in ipairs(
+                panel:GetDescendants()
+            ) do
+
+                if object:IsA(
+                    "GuiObject"
+                ) then
+
+                    print(
+                        object:GetFullName(),
+                        "Position=",
+                        object.Position.X.Scale,
+                        "Size=",
+                        object.Size.X.Scale
+                    )
+                end
+            end
+
+
+            print(
+                "=================================="
+            )
+
+
+            Rayfield:Notify({
+
+                Title =
+                    "Alchemy Debug",
+
+                Content =
+                    "Alchemy panel data printed to output.",
+
+                Duration = 3
+
+            })
+        end
+})
+
+
+--==================================================
+-- GAMEPAD
+--
+-- A = Primary
+-- B = Secondary
+--==================================================
+
+UserInputService.InputBegan:Connect(
+    function(
+        input,
+        processed
+    )
+
+        if processed then
+            return
+        end
+
+
+        if not AlchemyState.Enabled then
+            return
+        end
+
+
+        if not isCrafting() then
+            return
+        end
+
+
+        if input.UserInputType
+            == Enum.UserInputType.Gamepad1
+        then
+
+            if input.KeyCode
+                == Enum.KeyCode.ButtonA
+            then
+
+                primary()
+
+
+            elseif input.KeyCode
+                == Enum.KeyCode.ButtonB
+            then
+
+                secondary()
+
+            end
+        end
+    end
+)
+
+
+--==================================================
+-- INFO
+--==================================================
+
+AlchemyTab:CreateParagraph({
+
+    Title =
+        "Alchemy Automation",
+
+    Content =
+        "Crush → Fill Mold → Condense → Furnace → Water Bath. Fill Mold uses inverted movement: left moves right, right moves left. Auto Alchemy uses token-based cancellation so switching OFF invalidates the active worker immediately."
+
+})
+
+
+--==================================================
+-- CONTROLLER STATUS
+--==================================================
+
+AlchemyTab:CreateButton({
+
+    Name =
+        "Refresh Alchemy Controller",
+
+    Callback =
+        function()
+
+            local controller =
+                getAlchemyController()
+
+
+            if controller then
+
+                refreshAlchemyRecipes()
+
+
+                Rayfield:Notify({
+
+                    Title =
+                        "Alchemy",
+
+                    Content =
+                        "AlchemyController detected.",
+
+                    Duration = 3
+
+                })
+
+            else
+
+                Rayfield:Notify({
+
+                    Title =
+                        "Alchemy",
+
+                    Content =
+                        "AlchemyController not detected.",
+
+                    Duration = 3
+
+                })
+            end
+        end
+})
+
+
+--==================================================
+-- INITIAL RECIPE REFRESH
+--==================================================
+
+task.spawn(function()
+
+    task.wait(2)
+
+    refreshAlchemyRecipes()
+
+end)
+
+
+--==================================================
+-- CLEANUP IF SCRIPT IS DESTROYED
+--==================================================
+
+script.Destroying:Connect(
+    function()
+
+        StopAlchemy()
+
+    end
+)
+
+
+--==================================================
+-- LOADED
+--==================================================
+
+Rayfield:Notify({
+
+    Title =
+        "Auto Alchemy",
+
+    Content =
+        "Standalone Alchemy tab loaded.",
+
+    Duration = 4
+
+})
